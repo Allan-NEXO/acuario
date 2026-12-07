@@ -216,14 +216,17 @@ let PRODUCTS = [
   {id:41, name:"Pulga de agua, 1 bolsa",     price:45,  img:"fotos/pulga-agua.webp",         cat:"alimento"},
   {id:42, name:"Charal ch/med/gde, 1 bolsa", price:45,  img:"fotos/charal.jpg",              cat:"alimento"},
 ];
-const CAT_LABEL = {peces:"Peces", japoneses:"Japoneses", gambas:"Gambas", alimento:"Alimento vivo"};
-const FILTERS = [
-  {key:"todos", label:"Todos"},
-  {key:"peces", label:"Peces"},
-  {key:"japoneses", label:"Japoneses"},
-  {key:"gambas", label:"Gambas"},
-  {key:"alimento", label:"Alimento vivo"},
-];
+const CAT_ORDER = ["peces","japoneses","gambas","alimento","peceras","accesorios","mantenimiento"];
+const CAT_LABEL = {peces:"Peces", japoneses:"Japoneses", gambas:"Gambas", alimento:"Alimento vivo", peceras:"Peceras", accesorios:"Accesorios", mantenimiento:"Mantenimiento"};
+function catLabel(k){ return CAT_LABEL[k] || (k.charAt(0).toUpperCase() + k.slice(1)); }
+/* Filtros dinámicos: aparecen solo las categorías que sí tienen productos.
+   Así el del acuario agrega filas en la hoja (peceras, accesorios,
+   mantenimiento…) y el botón aparece solo, sin tocar código. */
+function buildFilters(){
+  const present = [...new Set(PRODUCTS.map(p => p.cat))];
+  const ordered = [...CAT_ORDER.filter(k => present.includes(k)), ...present.filter(k => !CAT_ORDER.includes(k)).sort()];
+  return [{key:"todos", label:"Todos"}, ...ordered.map(k => ({key:k, label:catLabel(k)}))];
+}
 
 const cart = new Map(); // id -> qty
 let activeFilter = "todos";
@@ -234,7 +237,7 @@ const grid = $("#grid"), countEl = $("#count"), filtersEl = $("#filters");
 const money = n => "$" + n.toLocaleString("es-MX");
 
 function renderFilters(){
-  filtersEl.innerHTML = FILTERS.map(f => {
+  filtersEl.innerHTML = buildFilters().map(f => {
     const label = f.key === "todos" ? `Todos (${PRODUCTS.length})` : f.label;
     return `<button data-f="${f.key}" class="${f.key===activeFilter?'active':''}" role="tab" aria-selected="${f.key===activeFilter}">${label}</button>`;
   }).join("");
@@ -275,7 +278,7 @@ function renderGrid(){
     return `<article class="card">
       <div class="photo"><img src="${p.img}" alt="${p.name}" loading="lazy"></div>
       <div class="body">
-        <span class="tag">${CAT_LABEL[p.cat]}</span>
+        <span class="tag">${catLabel(p.cat)}</span>
         <h2>${p.name}</h2>
         ${priceHtml}
         <div class="addrow">
