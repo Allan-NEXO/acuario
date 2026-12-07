@@ -120,7 +120,7 @@
   <div class="chips">
     <span class="chip">📷 Fotos de referencia</span>
     <span class="chip">🗓️ Entrega: sábado por la tarde</span>
-    <span class="chip">🐟 42 paquetes</span>
+    <span class="chip" id="chipCount">🐟 42 paquetes</span>
   </div>
   <div class="install-row" id="installRow">
     <button class="btn-install" id="btnInstall">⬇️ Instalar como app</button>
@@ -163,9 +163,16 @@
    de páginas que hacemos); los pedidos llegan a nuestro WhatsApp. */
 const WA_NUMBER = '527297023102';
 
-/* Catálogo — 42 partidas, precios EXACTOS de la lista de Allan (2026-12-04).
-   La única partida sin precio es "Nariz de borracho de criadero": price null. */
-const PRODUCTS = [
+/* Inventario en Google Sheets (fuente de verdad; el cliente edita precios y
+   disponibilidad ahí y la página se actualiza sola al cargar).
+   Hoja: "Inventario — Acuario (Peces, gambas y alimento vivo)", pestaña Inventario.
+   Si la hoja no carga, se usa el catálogo fijo de abajo como respaldo. */
+const SHEET_CSV_URL = 'https://docs.google.com/spreadsheets/d/1DJpsi9szC0CBfMXwtaHf4jYkibB8rWD7FEKCY40HuDQ/gviz/tq?tqx=out:csv&sheet=Inventario';
+
+/* Catálogo de respaldo — 42 partidas, precios EXACTOS de la lista de Allan (2026-12-04).
+   La única partida sin precio es "Nariz de borracho de criadero": price null.
+   Se usa solo si la hoja no carga (sin internet o error). */
+let PRODUCTS = [
   {id:1,  name:"5 corys mediana",            price:110, img:"fotos/corys.jpg",              cat:"peces"},
   {id:2,  name:"50 cebras transgénicas",     price:150, img:"fotos/cebras.webp",            cat:"peces"},
   {id:3,  name:"100 cebras transgénicas",    price:250, img:"fotos/cebras.webp",            cat:"peces"},
@@ -211,7 +218,7 @@ const PRODUCTS = [
 ];
 const CAT_LABEL = {peces:"Peces", japoneses:"Japoneses", gambas:"Gambas", alimento:"Alimento vivo"};
 const FILTERS = [
-  {key:"todos", label:"Todos (42)"},
+  {key:"todos", label:"Todos"},
   {key:"peces", label:"Peces"},
   {key:"japoneses", label:"Japoneses"},
   {key:"gambas", label:"Gambas"},
@@ -227,9 +234,10 @@ const grid = $("#grid"), countEl = $("#count"), filtersEl = $("#filters");
 const money = n => "$" + n.toLocaleString("es-MX");
 
 function renderFilters(){
-  filtersEl.innerHTML = FILTERS.map(f =>
-    `<button data-f="${f.key}" class="${f.key===activeFilter?'active':''}" role="tab" aria-selected="${f.key===activeFilter}">${f.label}</button>`
-  ).join("");
+  filtersEl.innerHTML = FILTERS.map(f => {
+    const label = f.key === "todos" ? `Todos (${PRODUCTS.length})` : f.label;
+    return `<button data-f="${f.key}" class="${f.key===activeFilter?'active':''}" role="tab" aria-selected="${f.key===activeFilter}">${label}</button>`;
+  }).join("");
   filtersEl.querySelectorAll("button").forEach(b =>
     b.addEventListener("click", () => { activeFilter = b.dataset.f; renderFilters(); renderGrid(); }));
 }
@@ -243,9 +251,10 @@ function visibleProducts(){
 
 function renderGrid(){
   const list = visibleProducts();
+  $("#chipCount").textContent = "🐟 " + PRODUCTS.length + " paquetes";
   countEl.textContent = list.length === PRODUCTS.length
-    ? "42 paquetes en la lista de esta semana"
-    : list.length + " de 42 paquetes";
+    ? PRODUCTS.length + " paquetes en la lista de esta semana"
+    : list.length + " de " + PRODUCTS.length + " paquetes";
   if (!list.length){
     grid.innerHTML = `<div class="empty">No hay paquetes con esa búsqueda. Prueba con otra palabra.</div>`;
     return;
@@ -376,9 +385,79 @@ if ("serviceWorker" in navigator){
   window.addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(()=>{}));
 }
 
+/* ---------- Inventario desde Google Sheets ---------- */
+/* Parsea CSV con campos entrecomillados (nombres con comas), comillas
+   escapadas (""), y finales de línea \n o \r\n. */
+function parseCSV(text){
+  const rows = [];
+  let row = [], field = "", inQuotes = false;
+  for (let i = 0; i < text.length; i++){
+    const c = text[i];
+    if (inQuotes){
+      if (c === '"'){
+        if (text[i+1] === '"'){ field += '"'; i++; }
+        else inQuotes = false;
+      } else field += c;
+    } else if (c === '"'){ inQuotes = true; }
+    else if (c === ','){ row.push(field); field = ""; }
+    else if (c === '\n' || c === '\r'){
+      if (c === '\r' && text[i+1] === '\n') i++;
+      row.push(field); field = "";
+      if (row.length > 1 || row[0] !== "") rows.push(row);
+      row = [];
+    } else field += c;
+  }
+  if (field !== "" || row.length){ row.push(field); rows.push(row); }
+  return rows;
+}
+
+/* Columnas de la hoja: ID | Nombre | Precio MXN | Categoría | Foto | Disponible.
+   Precio vacío = null ("Precio por confirmar"). Disponible NO = no se muestra. */
+function productsFromSheet(text){
+  const rows = parseCSV(text);
+  if (rows.length < 2) throw new Error("Hoja vacía");
+  const header = rows[0].map(h => h.trim().toLowerCase());
+  const idx = {
+    id: header.indexOf("id"),
+    name: header.indexOf("nombre"),
+    price: header.indexOf("precio mxn"),
+    cat: header.indexOf("categoría"),
+    img: header.indexOf("foto"),
+    avail: header.indexOf("disponible"),
+  };
+  if (idx.id < 0 || idx.name < 0 || idx.price < 0 || idx.cat < 0 || idx.img < 0)
+    throw new Error("Faltan columnas en la hoja");
+  const list = [];
+  for (const r of rows.slice(1)){
+    const id = parseInt((r[idx.id] || "").trim(), 10);
+    const name = (r[idx.name] || "").trim();
+    const priceRaw = (r[idx.price] || "").trim().replace(/[^0-9.]/g, "");
+    const price = priceRaw === "" ? null : Number(priceRaw);
+    const cat = (r[idx.cat] || "").trim().toLowerCase();
+    const img = (r[idx.img] || "").trim();
+    const disp = idx.avail < 0 ? "SÍ" : (r[idx.avail] || "SÍ").trim().toUpperCase();
+    if (!id || !name || !cat || !img) continue;
+    if (disp === "NO") continue;
+    list.push({id, name, price, img: "fotos/" + img.replace(/^fotos\//, ""), cat});
+  }
+  if (!list.length) throw new Error("Sin partidas en la hoja");
+  return list;
+}
+
+/* Carga la hoja y re-renderiza. Si algo falla, se queda el catálogo fijo. */
+async function loadFromSheet(){
+  try {
+    const res = await fetch(SHEET_CSV_URL, {cache: "no-store"});
+    if (!res.ok) return;
+    PRODUCTS = productsFromSheet(await res.text());
+    renderFilters(); renderGrid(); renderOrder();
+  } catch(e){ /* respaldo local: no se toca nada */ }
+}
+
 renderFilters();
 renderGrid();
 renderOrder();
+loadFromSheet();
 </script>
 </body>
 </html>
